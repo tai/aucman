@@ -1,23 +1,23 @@
-# aucman — ヤフオク監視・自動入札ツール
+# aucman — Yahoo Auctions watcher & auto-bidder
 
-ヤフオクの商品を一覧で監視し、終了間際の決めたタイミングで「上限金額を一括で」自動入札する、Linux用のTUI（ターミナル画面）アプリです。
+A Linux TUI (terminal UI) app that watches Yahoo Auctions items and places a single bid at your full cap amount, at fixed times just before the auction ends.
 
-細かく刻んで入札すると自動延長で価格が吊り上がりやすいため、このツールは終了直前まで入札せず、指定した秒前に上限額を一度だけ入れる方式です。
+Incremental bidding tends to drive the price up through Yahoo's automatic extension, so this tool stays quiet until the last moments and bids the cap exactly once.
 
-## できること
+## Features
 
-- 商品をURLで登録し、現在価格・終了予定・残り時間・入札数を一覧表示（終了時刻順に自動で並び替え、自動延長にも追随）
-- 商品名での絞り込み（複数単語のAND検索と `-単語` での除外）
-- 複数選択しての一括削除・入札条件の一括設定
-- 商品ごとの詳細画面：説明文の全文表示、入札条件の設定、その場で即入札
-- 入札条件は「上限金額」と「終了何秒前か」を2つまで設定可能（第1入札時刻・第2入札時刻）
-- 入札は約3秒で完了（常駐ブラウザ経由の高速入札。失敗時は画面操作の低速入札に自動で切替）
-- Yahooログインが切れたらステータス行と通知で即座に警告
-- 広告・トラッキング系ドメインへの接続は常時遮断
+- Register items by URL and watch them in a list: current price, scheduled end, time remaining, bid count (sorted by end time; follows automatic extensions)
+- Filter by title keywords (AND of multiple words, `-word` to exclude)
+- Multi-select items for bulk delete and bulk bid-rule editing
+- Per-item detail screen: full description text, bid-rule form, and an immediate-bid button
+- Two bid timings per item (primary and second), each defined as seconds before the scheduled end
+- Bids complete in about 3 seconds (resident browser + API path; an automated UI flow is the fallback)
+- Login health monitoring: warns in the status line and with a notification as soon as the Yahoo session expires
+- Ad/tracking domains are always blocked
 
-## セットアップ
+## Setup
 
-通常は導入済みの環境（このVM）でそのまま使えます。新しい環境で動かす場合：
+On the preconfigured environment (this VM) everything is already installed. For a fresh environment:
 
 ```bash
 python3 -m venv .venv
@@ -25,91 +25,91 @@ python3 -m venv .venv
 .venv/bin/playwright install chromium
 ```
 
-初回だけ、Yahooへのログインが必要です（ログイン状態は `profile/` に保存され、次回以降は自動で使われます）。
+A one-time Yahoo login is required. The session is stored in `profile/` and reused afterwards:
 
 ```bash
 .venv/bin/python bid1.py
 ```
 
-画面の指示に従い、ID（電話番号など）→ SMSコード →（求められれば）メールコードを入力します。パスワードやコードをチャットなどに書く必要はありません。
+Follow the prompts: identifier (phone number etc.) → SMS code → email code if requested. You never need to type a password or a code into a chat.
 
-## 起動
+## Running
 
 ```bash
 cd ~/workspace/yahoo-auction-tool
 .venv/bin/python app.py
 ```
 
-**監視と自動入札は、このアプリが起動している間だけ動きます。** 終了時刻をまたぐときはアプリを開いたままにしてください。状態はSQLite（`watch.db`）に保存されるので、再起動しても登録商品や入札実績は消えません。
+**Watching and auto-bidding only work while the app is running.** Keep it open across the end time of any auction you care about. State is stored in SQLite (`watch.db`), so registered items and bid history survive restarts.
 
-## 使い方
+## Usage
 
-### 一覧画面
+### List screen
 
-| キー | 操作 |
+| Key | Action |
 |---|---|
-| `a` | 商品を追加（URLまたはオークションIDを入力） |
-| `Enter` | カーソル行の詳細画面を開く |
-| `/` | 絞り込み入力に移動 |
-| `Space` | 選択/解除（複数選択用） |
-| `A` | 表示中の商品を全選択 |
-| `x` | 選択をすべて解除 |
-| `b` | 選択中の商品（なければカーソル行）に入札条件を一括設定 |
-| `d` | 選択中の商品（なければカーソル行）を削除（確認画面あり） |
-| `r` | 全商品を今すぐ再取得 |
-| `q` | 終了 |
+| `a` | Add an item (paste a URL or an auction ID) |
+| `Enter` | Open the detail screen for the cursor row |
+| `/` | Jump to the filter input |
+| `Space` | Toggle selection (for bulk operations) |
+| `A` | Select all visible items |
+| `x` | Clear the selection |
+| `b` | Bulk-edit bid rules for the selected items (or the cursor row) |
+| `d` | Delete the selected items (or the cursor row), with confirmation |
+| `r` | Refresh all items now |
+| `q` | Quit |
 
-絞り込みは商品名が対象です。`foo bar -baz` と入れると「fooとbarの両方を含み、bazを含まない」商品だけが表示されます。`Esc`で絞り込みを解除します。
+Filtering matches item titles. `foo bar -baz` shows only items whose title contains both `foo` and `bar` but not `baz`. Press `Esc` in the filter input to clear it.
 
-### 詳細画面
+### Detail screen
 
-- 商品説明の全文、現在価格、入札数、終了予定、出品者、自動延長の有無を表示
-- 入札条件のフォーム：
-  - **上限金額（円）**：この金額を超えて入札することは絶対にありません
-  - **第1入札時刻**：終了予定の何秒前か（初期値 360秒）
-  - **第2入札時刻**：同上（初期値 60秒）
-  - **有効スイッチ**：オンのときだけ自動入札が働きます
-- 「今すぐ上限額で入札」ボタン：条件を待たず即入札します（確認画面あり）
+- Full description, current price, bid count, scheduled end, seller, automatic-extension flag
+- Bid-rule form:
+  - **Cap amount (yen)** — the tool never bids above this amount
+  - **Primary bid time** — seconds before the scheduled end (default 360)
+  - **Second bid time** — seconds before the scheduled end (default 60)
+  - **Enable switch** — auto-bidding only applies while this is on
+- "Bid now at cap" button — bids immediately without waiting for the timings (with confirmation)
 
-### 自動入札の動き
+### How auto-bidding works
 
-1. **第1入札時刻**（例：終了360秒前）に最新価格を確認します
-   - 既に誰か入札していたら → その場で上限額で入札
-   - まだ誰も入札していなかったら → 入札せず待機（商品を目立たせないため）
-   - 現在価格が上限を超えていたら → 見送り（記録に残ります）
-2. **第2入札時刻**（例：終了60秒前）は必ず実行します
-   - 待機していた場合はここで入札。第1で入札が失敗していた場合もここで再試行します
-   - 既に上限額で最高額入札者になっている場合は何もしません（同じ金額はYahoo側で受け付けられないため）
-3. 入札後は終了まで短い間隔で見守り、自動延長にも追随します。終了すると「落札」または「負け」が一覧の状態に表示されます
+1. **At the primary bid time** (e.g. 360 seconds before the end) the tool re-checks the item:
+   - If someone has already bid → it bids your cap right away
+   - If there are still no bids → it waits, to keep the item under the radar
+   - If the current price is already above your cap → it skips the item (recorded in the list)
+2. **At the second bid time** (e.g. 60 seconds before the end) it always acts:
+   - A waiting item is bid on here; a failed primary bid is retried here
+   - If you are already the highest bidder at your cap, it does nothing (Yahoo rejects a duplicate bid at the same amount)
+3. After bidding, the tool keeps watching until the end, following automatic extensions. When the auction closes, the list shows whether you won or lost.
 
-監視の間隔は、入札前は30分ごと、入札時刻が近づいた後や入札後は残り時間の10%（最低10秒）です。
+Polling runs every 30 minutes before bidding, then at 10% of the remaining time (minimum 10 seconds) once a bid time approaches or a bid is placed.
 
-### 画面下のステータス行
+### Status line (bottom of the screen)
 
-- `中継: 稼働中` — 通信用の中継プログラムの状態
-- `ブラウザ常駐: 稼働中（高速入札）` — 高速入札用のブラウザが待機中
-- `ログイン: OK` — Yahooにログインできている状態。`ログイン: 切れています` と出たら入札できません。再ログイン（`bid1.py`）が必要です。ログイン確認は起動時と10分ごと（入札が近いときは60秒ごと）に自動で行われます
+- `Relay: running` — the local relay used for network access
+- `Browser: running (fast bids)` — the resident browser for fast bidding is ready
+- `Login: OK` — the Yahoo session is valid. If it shows the session has expired, bidding is impossible until you log in again with `bid1.py`. The login state is checked at startup and every 10 minutes (every 60 seconds when a bid is near).
 
-## 注意事項
+## Important notes
 
-- **入札は取り消せません。** 上限金額は「絶対に払える金額」を入れてください。落札した場合は別途送料がかかります
-- 落札後の支払い・取引連絡はこのツールでは行いません。ヤフオクの通常の手続きをしてください
-- ログインが切れた状態では自動入札できません（再ログインにはSMS/メールコードの入力が必要です）。大事な商品の終了前には、ステータス行が `ログイン: OK` になっているか確認してください
-- 出品者が「早期終了」をすると、待機中の入札が間に合わないことがあります
-- 結果の表示はこのアプリの中だけです。スマホへの通知などは行いません
+- **Bids cannot be cancelled.** Set the cap to an amount you are genuinely willing to pay. Shipping is charged on top if you win.
+- Payment and seller communication after a win are not handled by this tool; use the normal Yahoo Auctions flow.
+- Auto-bidding cannot work while the login session is expired (re-login needs an SMS/email code). Before an important auction ends, check that the status line shows `Login: OK`.
+- If the seller ends the auction early, a waiting (deferred) bid may never fire.
+- Results are shown inside this app only; there are no phone notifications.
 
-## うまく動かないとき
+## Troubleshooting
 
-- 商品情報が更新されない → `r` キーで再取得。それでもダメなら一度終了して再起動してください（中継は起動時に自動で立て直します）
-- `ログイン: 切れています` と表示される → アプリを終了し、`.venv/bin/python bid1.py` で再ログインしてください
-- 入札に失敗した表示が出る → 状態欄とメモに理由（金額不足・上限超過・通信エラーなど）が残ります。第1入札の失敗は第2入札時刻に自動で再試行されます
+- Items not refreshing → press `r`. If that does not help, restart the app (the relay is restarted automatically at startup).
+- Status line says the login has expired → quit the app and run `.venv/bin/python bid1.py` to log in again.
+- A bid failed → the item's state and note record the reason (below the minimum increment, over cap, network error, ...). A failed primary bid is automatically retried at the second bid time.
 
-## ファイル構成（利用者向けの要点だけ）
+## Files (user-relevant subset)
 
-- `app.py` — アプリ本体（このREADMEの使い方に対応）
-- `watch.db` — 登録商品・入札条件・入札実績の保存先（自動生成）
-- `profile/` — Yahooのログイン状態の保存先。**消すと再ログインが必要になります**
-- `blocklist.txt` — 接続を遮断する広告・トラッキング系ドメインの一覧（1行に1ドメイン。追加すれば即反映）
-- `yahoo-auction-probe.user.js` — Tampermonkey用の読み取り専用プローブ（初期の試作。価格と入札履歴の表示のみで、入札はしません）
+- `app.py` — the application itself
+- `watch.db` — registered items, bid rules, and bid state (auto-generated)
+- `profile/` — the stored Yahoo login session. **Deleting this requires logging in again**
+- `blocklist.txt` — ad/tracking domains to block, one per line (edits take effect immediately)
+- `yahoo-auction-probe.user.js` — a read-only Tampermonkey probe from the early prototyping stage (shows price and bid history; never bids)
 
-開発者向けの情報は [AGENTS.md](AGENTS.md) を参照してください。
+For developer documentation, see [AGENTS.md](AGENTS.md).
