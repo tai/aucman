@@ -21,6 +21,7 @@ Development policy and pitfalls for the aucman Yahoo Auctions watcher/auto-bidde
 - One bid at the full cap. No incremental bidding (it drives the price up via automatic extension)
 - Primary bid time: bids exist → bid now; no bids → defer to the second time. Second bid time: always acts, and retries a failed primary bid. A failed second bid is final
 - Never bid when the current price is over the cap. Always record state transitions and reasons in `watch.db` (state/note)
+- Manual bids (`ManualBidScreen`, list key `i` / detail "Bid now") accept any amount and never modify the saved rule. A failed bid must not clobber an existing `bid_placed`/`outbid` position in `_do_bid`
 - Monitoring runs only while the TUI is open (no daemon). State persists in SQLite and must survive restarts
 - App UI strings are Japanese; `state_label` in `app.py` is the canonical label source
 - Published documents (README, this file, anything user-visible outside the chat) are written in English

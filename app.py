@@ -267,6 +267,63 @@ class BulkRuleScreen(ModalScreen):
         self.dismiss((cap, seconds, second, enabled))
 
 
+class ManualBidScreen(ModalScreen):
+    """Enter an arbitrary amount and bid on one item right away.
+
+    Independent of the item's bid rule: it works on items that are only
+    registered for watching (no rule set), and the amount entered here
+    does not change the saved rule. Dismisses with the amount (int) or
+    None when cancelled; the caller shows the final confirmation.
+    """
+
+    def __init__(self, row, prefill=None):
+        super().__init__()
+        self._row = row
+        self._prefill = prefill
+
+    def compose(self) -> ComposeResult:
+        row = self._row
+        with Vertical(id="manual-bid-box"):
+            yield Label(f"手動入札: {(row['title'] or row['auction_id'])[:40]}")
+            yield Label(
+                f"現在価格: {fmt_price(row['price'])} / 入札数: "
+                f"{row['bids'] if row['bids'] is not None else '-'} / "
+                f"終了: {fmt_end(row['end_time'])}")
+            if row["our_max"]:
+                yield Label(f"自分の現在の上限: {fmt_price(row['our_max'])}")
+            with Horizontal(classes="form-row"):
+                yield Label("入札金額（円）")
+                yield Input(id="mb-amount", restrict=r"[0-9]*",
+                            placeholder="自分の上限として入れる金額")
+            with Horizontal():
+                yield Button("入札確認へ", id="mb-ok", variant="primary")
+                yield Button("キャンセル", id="mb-cancel")
+            yield Label("", id="mb-error")
+
+    def on_mount(self):
+        inp = self.query_one("#mb-amount", Input)
+        if self._prefill:
+            inp.value = str(self._prefill)
+        inp.focus()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "mb-cancel":
+            self.dismiss(None)
+        elif event.button.id == "mb-ok":
+            self._submit()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self._submit()
+
+    def _submit(self):
+        raw = self.query_one("#mb-amount", Input).value.strip()
+        if not raw.isdigit() or int(raw) <= 0:
+            self.query_one("#mb-error", Label).update(
+                "金額（正の整数）を入力してください")
+            return
+        self.dismiss(int(raw))
+
+
 class DetailScreen(Screen):
     BINDINGS = [("escape", "back", "戻る")]
 
@@ -294,7 +351,7 @@ class DetailScreen(Screen):
                 yield Switch(id="rule-switch")
             with Horizontal(classes="form-row"):
                 yield Button("条件を保存", id="save-rule", variant="primary")
-                yield Button("今すぐ上限額で入札", id="bid-now", variant="error")
+                yield Button("今すぐ入札", id="bid-now", variant="error")
             yield Static("", id="detail-state")
             yield Label("■ 商品説明")
             yield Static("", id="detail-desc")
@@ -359,26 +416,20 @@ class DetailScreen(Screen):
         self.refresh_from_store()
 
     def _bid_now(self):
-        row = self.app.store.get(self.auction_id)
+        # Manual bid with an arbitrary amount (the rule form's cap is
+        # only a prefill; bidding here does not change the saved rule).
         cap_raw = self.query_one("#cap-input", Input).value.strip()
-        cap = int(cap_raw) if cap_raw.isdigit() else (row["cap_amount"] if row else None)
-        if not cap:
-            self.app.notify("上限金額を入力してください", severity="error")
-            return
-
-        def after_confirm(ok):
-            if ok:
-                self.app.engine_bid_now(self.auction_id, cap)
-        self.app.push_screen(
-            ConfirmScreen(f"上限 {cap:,}円 で今すぐ入札します。よろしいですか？"),
-            after_confirm)
+        row = self.app.store.get(self.auction_id)
+        prefill = int(cap_raw) if cap_raw.isdigit() else (
+            row["cap_amount"] if row else None)
+        self.app.prompt_manual_bid(self.auction_id, prefill=prefill)
 
 
 # ---------------------------------------------------------------- app
 
 class WatchApp(App):
     CSS = """
-    #add-box, #confirm-box, #rule-box { width: 70; padding: 1 2; border: solid $accent; background: $surface; }
+    #add-box, #confirm-box, #rule-box, #manual-bid-box { width: 70; padding: 1 2; border: solid $accent; background: $surface; }
     .form-row { height: 3; margin: 0 0 1 0; }
     .form-row Label { width: 22; padding-top: 1; }
     .form-row Input { width: 24; }
@@ -393,6 +444,7 @@ class WatchApp(App):
         ("x", "clear_select", "選択解除"),
         ("d", "remove", "削除"),
         ("b", "bulk_rule", "入札条件"),
+        ("i", "manual_bid", "手動入札"),
         ("r", "refresh_now", "更新"),
         ("q", "quit", "終了"),
     ]
@@ -731,6 +783,43 @@ class WatchApp(App):
                            seconds or DEFAULT_SNIPE_SECONDS, enabled,
                            second or DEFAULT_SECOND_SNIPE_SECONDS), after)
 
+    def action_manual_bid(self):
+        if not self._on_list_screen():
+            return
+        auction_id = self._selected_id()
+        if auction_id:
+            self.prompt_manual_bid(auction_id)
+
+    def prompt_manual_bid(self, auction_id, prefill=None):
+        """Manual bid flow: amount dialog -> confirmation -> bid.
+
+        Works regardless of the item's rule (including watch-only items
+        with no rule at all) and never modifies the saved rule.
+        """
+        row = self.store.get(auction_id)
+        if not row:
+            return
+        if row["item_status"] and row["item_status"] != "open":
+            self.notify("終了した商品には入札できません", severity="error")
+            return
+        if prefill is None:
+            prefill = row["cap_amount"]
+
+        def after_amount(amount):
+            if amount is None:
+                return
+
+            def after_confirm(ok):
+                if ok:
+                    self.engine_bid_now(auction_id, amount)
+            self.push_screen(
+                ConfirmScreen(
+                    f"{amount:,}円 で入札します（この金額が自分の上限になります）\n"
+                    f"現在価格: {fmt_price(row['price'])} / "
+                    f"商品: {(row['title'] or auction_id)[:32]}"),
+                after_confirm)
+        self.push_screen(ManualBidScreen(row, prefill=prefill), after_amount)
+
     def action_remove(self):
         if not self._on_list_screen():
             return
@@ -801,6 +890,8 @@ class WatchApp(App):
         return await asyncio.to_thread(bidder.place_bid_sync, auction_id, cap)
 
     async def _do_bid(self, auction_id, cap):
+        prev = self.store.get(auction_id)
+        prev_state = prev["our_state"] if prev else None
         try:
             result = await self._place_bid_any(auction_id, cap)
             if result.get("ok"):
@@ -837,7 +928,17 @@ class WatchApp(App):
                         secs_left = (end - datetime.now(
                             timezone.utc)).total_seconds()
                         retry = secs_left > (row["second_snipe_seconds"] or 0)
-                if retry:
+                if prev_state in ("bid_placed", "outbid"):
+                    # A failed additional (manual) bid must not erase an
+                    # existing position: keep the state - and with it the
+                    # won/lost tracking - and only record the failure.
+                    self.store.set_our_state(
+                        auction_id, prev_state,
+                        note=f"追加の入札に失敗: {err}{extra}（従来の入札は有効）")
+                    self.notify(
+                        f"入札失敗: {err}{extra}（従来の入札は有効です）",
+                        severity="error")
+                elif retry:
                     self.store.set_deferred(auction_id, True)
                     self.store.set_our_state(
                         auction_id, "failed",

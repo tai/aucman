@@ -55,6 +55,7 @@ cd ~/workspace/yahoo-auction-tool
 | `A` | Select all visible items |
 | `x` | Clear the selection |
 | `b` | Bulk-edit bid rules for the selected items (or the cursor row) |
+| `i` | Bid manually on the cursor row (enter any amount) |
 | `d` | Delete the selected items (or the cursor row), with confirmation |
 | `r` | Refresh all items now |
 | `q` | Quit |
@@ -69,7 +70,15 @@ Filtering matches item titles. `foo bar -baz` shows only items whose title conta
   - **Primary bid time** — seconds before the scheduled end (default 360)
   - **Second bid time** — seconds before the scheduled end (default 60)
   - **Enable switch** — auto-bidding only applies while this is on
-- "Bid now at cap" button — bids immediately without waiting for the timings (with confirmation)
+- "Bid now" button — opens the manual-bid dialog (prefilled with the rule cap, editable)
+
+### Manual bidding
+
+You can also use the app as a watch list only — register items without any rule, and bid by hand when you decide:
+
+- Press `i` on the list screen (or "Bid now" on the detail screen), enter any amount, and confirm. The amount becomes your maximum bid, exactly like a bid placed on the Yahoo site.
+- A manual bid does not use or change the item's saved rule, and it works on items with no rule at all.
+- If a manual bid fails (for example, below the minimum increment), your existing position is kept: if you were already the highest bidder, that bid stays in force and the failure is only recorded in the item's note.
 
 ### How auto-bidding works
 
