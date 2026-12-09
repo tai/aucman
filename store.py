@@ -64,6 +64,14 @@ class Store:
                 self.conn.execute(
                     "ALTER TABLE items ADD COLUMN deferred "
                     "INTEGER NOT NULL DEFAULT 0")
+            if "strategic" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE items ADD COLUMN strategic "
+                    "INTEGER NOT NULL DEFAULT 0")
+            if "strategic_active" not in cols:
+                self.conn.execute(
+                    "ALTER TABLE items ADD COLUMN strategic_active "
+                    "INTEGER NOT NULL DEFAULT 0")
             self.conn.commit()
 
     def add_item(self, item: dict, description: str = ""):
@@ -107,16 +115,29 @@ class Store:
 
     def set_rule(self, auction_id: str, cap_amount, snipe_seconds: int,
                  rule_enabled: bool,
-                 second_snipe_seconds: int = DEFAULT_SECOND_SNIPE_SECONDS):
+                 second_snipe_seconds: int = DEFAULT_SECOND_SNIPE_SECONDS,
+                 strategic=None):
         # Saving a rule re-arms the primary timing, so any pending
-        # deferral to the second bid time is cleared.
+        # deferral to the second bid time is cleared. `strategic=None`
+        # keeps the item's current strategic-bidding flag.
         with self._lock:
             self.conn.execute(
                 """UPDATE items SET cap_amount=?, snipe_seconds=?,
                    second_snipe_seconds=?, deferred=0,
-                   rule_enabled=?, updated_at=? WHERE auction_id=?""",
+                   rule_enabled=?, strategic=COALESCE(?, strategic),
+                   updated_at=? WHERE auction_id=?""",
                 (cap_amount, snipe_seconds, second_snipe_seconds,
-                 1 if rule_enabled else 0, now_iso(), auction_id))
+                 1 if rule_enabled else 0,
+                 None if strategic is None else (1 if strategic else 0),
+                 now_iso(), auction_id))
+            self.conn.commit()
+
+    def set_strategic_active(self, auction_id: str, active: bool):
+        with self._lock:
+            self.conn.execute(
+                "UPDATE items SET strategic_active=?, updated_at=? "
+                "WHERE auction_id=?",
+                (1 if active else 0, now_iso(), auction_id))
             self.conn.commit()
 
     def set_deferred(self, auction_id: str, deferred: bool):

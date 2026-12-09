@@ -22,6 +22,7 @@ Development policy and pitfalls for the aucman Yahoo Auctions watcher/auto-bidde
 - Primary bid time: bids exist → bid now; no bids → defer to the second time. Second bid time: always acts, and retries a failed primary bid. A failed second bid is final
 - Never bid when the current price is over the cap. Always record state transitions and reasons in `watch.db` (state/note)
 - Manual bids (`ManualBidScreen`, list key `i` / detail "Bid now") accept any amount and never modify the saved rule. A failed bid must not clobber an existing `bid_placed`/`outbid` position in `_do_bid`
+- Strategic bidding is a per-item on/off flag only (`items.strategic`); all parameters are fixed `STRAT_*` constants in app.py - do not add user-facing knobs. It runs only on auto-extension items (otherwise the ordinary one-shot fires), classifies the opponent from probe responses (instant = Yahoo auto-bid -> fire the cap; delayed = live reactor -> keep stepping), persists `strategic_active` so a restart resumes the run, and shares `_do_bid`'s failure contract via `_strat_finish_error`
 - Monitoring runs only while the TUI is open (no daemon). State persists in SQLite and must survive restarts
 - App UI strings are Japanese; `state_label` in `app.py` is the canonical label source
 - Published documents (README, this file, anything user-visible outside the chat) are written in English

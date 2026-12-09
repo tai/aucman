@@ -92,13 +92,31 @@ def fmt_remaining(end_s, now=None):
     return f"{s}秒"
 
 
+# Strategic bidding (戦略的入札): fixed internal parameters - the user
+# only turns the flag on or off. Probe with a few minimum bids: if the
+# opponent answers instantly every time it is Yahoo's auto-bid holding
+# a static cap, so fire the full cap at once; if the answers lag or
+# vary, someone is reacting live, so keep stepping by the minimum and
+# make them spend their attention until they stop or the cap is hit.
+STRAT_PROBE_ROUNDS = 3
+STRAT_PROBE_INTERVAL = 15     # seconds between probe bids
+STRAT_CLASSIFY_WAIT = 10      # seconds to watch for a delayed counter
+STRAT_ROUND_INTERVAL = 20     # seconds between incremental rounds
+STRAT_MAX_SECONDS = 7200      # give up the fight after 2 hours
+STRAT_MAX_ROUNDS = 300
+STRAT_MAX_CONSEC_ERRORS = 3
+
+
 def state_label(row):
     base = STATE_LABELS.get(row["our_state"], row["our_state"])
     if row["our_state"] == "idle" and row["rule_enabled"] and row["cap_amount"]:
         if row.get("deferred"):
             base = f"第2入札待機（{row['second_snipe_seconds']}秒前・未入札のため）"
         else:
-            base = f"入札予約（{row['snipe_seconds']}秒前）"
+            strat = "・戦略的入札" if row.get("strategic") else ""
+            base = f"入札予約（{row['snipe_seconds']}秒前{strat}）"
+    if row.get("strategic_active"):
+        base = "戦略的入札中"
     if row["our_state"] == "failed" and row.get("deferred") \
             and row["rule_enabled"] and row["cap_amount"]:
         base = f"第2入札でリトライ待機（{row['second_snipe_seconds']}秒前）"
@@ -197,13 +215,15 @@ class BulkRuleScreen(ModalScreen):
     """Set one bid rule (cap, seconds before end, enabled) for many items."""
 
     def __init__(self, count: int, cap=None, seconds=DEFAULT_SNIPE_SECONDS,
-                 enabled=True, second=DEFAULT_SECOND_SNIPE_SECONDS):
+                 enabled=True, second=DEFAULT_SECOND_SNIPE_SECONDS,
+                 strategic=False):
         super().__init__()
         self._count = count
         self._cap = cap
         self._seconds = seconds
         self._enabled = enabled
         self._second = second
+        self._strategic = strategic
 
     def compose(self) -> ComposeResult:
         with Vertical(id="rule-box"):
@@ -220,6 +240,9 @@ class BulkRuleScreen(ModalScreen):
             with Horizontal():
                 yield Label("この条件を有効にする")
                 yield Switch(value=self._enabled, id="rule-enabled")
+            with Horizontal():
+                yield Label("戦略的入札にする")
+                yield Switch(value=self._strategic, id="rule-strategic")
             with Horizontal():
                 yield Button("設定", id="rule-ok", variant="primary")
                 yield Button("キャンセル", id="rule-cancel")
@@ -264,7 +287,8 @@ class BulkRuleScreen(ModalScreen):
         except ValueError:
             error.update("第2入札の秒数は1以上の整数で入力してください")
             return
-        self.dismiss((cap, seconds, second, enabled))
+        strategic = self.query_one("#rule-strategic", Switch).value
+        self.dismiss((cap, seconds, second, enabled, strategic))
 
 
 class ManualBidScreen(ModalScreen):
@@ -350,6 +374,9 @@ class DetailScreen(Screen):
                 yield Label("入札予約を有効化")
                 yield Switch(id="rule-switch")
             with Horizontal(classes="form-row"):
+                yield Label("戦略的入札")
+                yield Switch(id="strat-switch")
+            with Horizontal(classes="form-row"):
                 yield Button("条件を保存", id="save-rule", variant="primary")
                 yield Button("今すぐ入札", id="bid-now", variant="error")
             yield Static("", id="detail-state")
@@ -368,6 +395,7 @@ class DetailScreen(Screen):
             self.query_one("#second-input", Input).value = \
                 str(row["second_snipe_seconds"])
             self.query_one("#rule-switch", Switch).value = bool(row["rule_enabled"])
+            self.query_one("#strat-switch", Switch).value = bool(row["strategic"])
         self.refresh_from_store()
 
     def refresh_from_store(self):
@@ -407,11 +435,13 @@ class DetailScreen(Screen):
         second = int(second_raw) if second_raw.isdigit() \
             else DEFAULT_SECOND_SNIPE_SECONDS
         enabled = self.query_one("#rule-switch", Switch).value
+        strategic = self.query_one("#strat-switch", Switch).value
         if enabled and not cap:
             self.app.notify("有効化には上限金額が必要です", severity="error")
             return
         self.app.store.set_rule(self.auction_id, cap, max(0, snipe), enabled,
-                                second_snipe_seconds=max(1, second))
+                                second_snipe_seconds=max(1, second),
+                                strategic=strategic)
         self.app.notify("入札条件を保存しました")
         self.refresh_from_store()
 
@@ -454,6 +484,7 @@ class WatchApp(App):
         self.store = Store()
         self._next_poll = {}     # auction_id -> monotonic time
         self._busy = set()       # auction_id with an in-flight fetch/bid
+        self._strat_running = set()  # auction_id in a strategic-bid run
         self._table_keys = set()
         self._selected = set()   # auction_ids checked for bulk operations
         self._filter_text = ""
@@ -760,28 +791,33 @@ class WatchApp(App):
         secs = {r["snipe_seconds"] for r in rows}
         sec2 = {r["second_snipe_seconds"] for r in rows}
         enab = {bool(r["rule_enabled"]) for r in rows}
+        strs = {bool(r["strategic"]) for r in rows}
         cap = caps.pop() if len(caps) == 1 else None
         seconds = secs.pop() if len(secs) == 1 else DEFAULT_SNIPE_SECONDS
         second = sec2.pop() if len(sec2) == 1 else DEFAULT_SECOND_SNIPE_SECONDS
         enabled = enab.pop() if len(enab) == 1 else True
+        strategic = strs.pop() if len(strs) == 1 else False
 
         def after(result):
             if result is None:
                 return
-            new_cap, new_seconds, new_second, new_enabled = result
+            new_cap, new_seconds, new_second, new_enabled, new_strat = result
             for aid in targets:
                 self.store.set_rule(aid, new_cap, new_seconds, new_enabled,
-                                    second_snipe_seconds=new_second)
+                                    second_snipe_seconds=new_second,
+                                    strategic=new_strat)
             self.notify(
                 f"{len(targets)} 件に入札条件を設定しました: "
                 f"上限 {new_cap:,}円 / 終了 {new_seconds} 秒前"
                 f"（未入札時は {new_second} 秒前）/ "
-                f"{'有効' if new_enabled else '無効'}")
+                f"{'有効' if new_enabled else '無効'}"
+                f"{' / 戦略的入札' if new_strat else ''}")
             self.refresh_table()
         self.push_screen(
             BulkRuleScreen(len(targets), cap,
                            seconds or DEFAULT_SNIPE_SECONDS, enabled,
-                           second or DEFAULT_SECOND_SNIPE_SECONDS), after)
+                           second or DEFAULT_SECOND_SNIPE_SECONDS,
+                           strategic), after)
 
     def action_manual_bid(self):
         if not self._on_list_screen():
@@ -865,7 +901,7 @@ class WatchApp(App):
     # ------------------------------------------------------------ engine
 
     def engine_bid_now(self, auction_id, cap):
-        if auction_id in self._busy:
+        if auction_id in self._busy or auction_id in self._strat_running:
             self.notify("処理中です")
             return
         self._busy.add(auction_id)
@@ -998,9 +1034,250 @@ class WatchApp(App):
                     f"{(row['title'] or auction_id)[:24]}")
             else:
                 self._busy.discard(auction_id)  # engine_bid_now re-checks
-                self.engine_bid_now(auction_id, row["cap_amount"])
+                if row.get("strategic") and row["auto_ext"]:
+                    self._start_strategic(auction_id, row["cap_amount"])
+                else:
+                    if row.get("strategic"):
+                        self.notify(
+                            "自動延長がないため通常入札します"
+                            "（戦略的入札は自動延長つき商品専用）",
+                            severity="warning")
+                    self.engine_bid_now(auction_id, row["cap_amount"])
         finally:
             self._busy.discard(auction_id)
+            self.refresh_table()
+            self._refresh_detail_if_open(auction_id)
+
+    # ------------------------------------------------ strategic bidding
+
+    def _start_strategic(self, auction_id, cap):
+        if auction_id in self._strat_running:
+            return
+        self._strat_running.add(auction_id)
+        self.store.set_strategic_active(auction_id, True)
+        self.notify(f"戦略的入札を開始: {(self.store.get(auction_id) or {}).get('title') or auction_id}"[:60])
+        self.run_worker(self._run_strategic(auction_id, cap), exclusive=False)
+
+    async def _strat_bid_state(self, auction_id):
+        session = self._session
+        if session is not None and session.ready and not session.failed:
+            return await session.bid_state(auction_id)
+        return None
+
+    def _strat_finish_error(self, auction_id, cap, err):
+        """Technical failure of a strategic run: same contract as a
+        failed ordinary bid (retry at the second bid time when this was
+        the primary attempt; an existing position is never erased)."""
+        row = self.store.get(auction_id)
+        prev_state = row["our_state"] if row else None
+        retry = False
+        if row and not row.get("deferred") and row["rule_enabled"] \
+                and row["cap_amount"] == cap:
+            end = parse_dt(row["end_time"])
+            if end:
+                secs_left = (end - datetime.now(
+                    timezone.utc)).total_seconds()
+                retry = secs_left > (row["second_snipe_seconds"] or 0)
+        if prev_state in ("bid_placed", "outbid"):
+            self.store.set_our_state(
+                auction_id, prev_state,
+                note=f"戦略的入札エラー: {err}（従来の入札は有効）")
+            self.notify(f"戦略的入札エラー: {err}（従来の入札は有効です）",
+                        severity="error")
+        elif retry:
+            self.store.set_deferred(auction_id, True)
+            self.store.set_our_state(
+                auction_id, "failed",
+                note=f"戦略的入札エラー: {err}（第2入札時刻に再試行）")
+            self.notify(
+                f"戦略的入札エラー: {err}（第2入札時刻に再試行します）",
+                severity="error")
+        else:
+            if row and row.get("deferred"):
+                self.store.set_deferred(auction_id, False)
+            self.store.set_our_state(auction_id, "failed",
+                                     note=f"戦略的入札エラー: {err}")
+            self.notify(f"戦略的入札エラー: {err}", severity="error")
+
+    def _strat_aborted(self, auction_id):
+        row = self.store.get(auction_id)
+        return (not row or not row["rule_enabled"]
+                or not row.get("strategic") or not row["cap_amount"])
+
+    async def _run_strategic(self, auction_id, cap):
+        """Probe-then-decide bidding for one item (see the STRAT_*
+        constants). Runs until the fight resolves, the cap is reached,
+        the auction closes, or the safety limits hit."""
+        started = time.monotonic()
+        rounds = 0
+        consec_errors = 0
+        our_last = (self.store.get(auction_id) or {}).get("our_max") or 0
+        try:
+            # ---- phase 1: probe the opponent's response pattern
+            auto_votes = 0
+            reactive_votes = 0
+            we_lead = False
+            decided = False
+            for _ in range(STRAT_PROBE_ROUNDS):
+                if self._strat_aborted(auction_id):
+                    return
+                state = await self._strat_bid_state(auction_id)
+                if state is None:
+                    self._strat_finish_error(auction_id, cap,
+                                             "状態取得に失敗")
+                    return
+                if state["highest"]:
+                    we_lead = True
+                    break
+                amount = state["nextBid"]
+                if amount is None:
+                    break
+                if amount > cap:
+                    self.store.set_our_state(
+                        auction_id, "outbid",
+                        note=f"戦略的入札: 次の最低額 {amount:,}円 が上限超過")
+                    self.notify("戦略的入札: 上限超過のため終了",
+                                severity="warning")
+                    return
+                result = await self._place_bid_any(auction_id, amount)
+                rounds += 1
+                if not result.get("ok"):
+                    err = result.get("error") or "unknown"
+                    if err == "auction_not_open":
+                        return
+                    if err == "below_minimum_increment":
+                        continue
+                    consec_errors += 1
+                    if consec_errors >= STRAT_MAX_CONSEC_ERRORS:
+                        self._strat_finish_error(auction_id, cap, err)
+                        return
+                    await asyncio.sleep(STRAT_PROBE_INTERVAL)
+                    continue
+                consec_errors = 0
+                our_last = amount
+                highest = bool(result.get("highest"))
+                self.store.set_our_state(
+                    auction_id, "bid_placed" if highest else "outbid",
+                    our_max=amount,
+                    note=f"戦略的入札: プローブ {rounds} 回目 {amount:,}円")
+                if amount >= cap:
+                    return  # that probe WAS the cap bid; fight is over
+                if highest:
+                    # Watch briefly: a counter arriving only after a
+                    # delay means someone is reacting live.
+                    await asyncio.sleep(STRAT_CLASSIFY_WAIT)
+                    st2 = await self._strat_bid_state(auction_id)
+                    if st2 is not None and not st2["highest"]:
+                        reactive_votes += 1
+                        decided = True
+                        break
+                    we_lead = True
+                    break
+                # Outbid already inside the bid call itself: the answer
+                # came from Yahoo's auto-bid, not from a human.
+                auto_votes += 1
+                await asyncio.sleep(STRAT_PROBE_INTERVAL)
+            if not decided and not we_lead and auto_votes \
+                    and not reactive_votes:
+                # Static auto-bid opponent: dragging the fight out only
+                # wastes time and extensions. Fire the cap at once.
+                result = await self._place_bid_any(auction_id, cap)
+                rounds += 1
+                if result.get("ok"):
+                    highest = bool(result.get("highest"))
+                    self.store.set_our_state(
+                        auction_id, "bid_placed" if highest else "outbid",
+                        our_max=cap,
+                        note="戦略的入札: 自動入札と判定し上限を入札")
+                    self.notify(
+                        f"戦略的入札: 相手を自動入札と判定、上限 {cap:,}円 を入札"
+                        f"（{'最高額' if highest else '上回られました'}）",
+                        severity="warning" if not highest else "information")
+                elif (result.get("error") or "") == "auction_not_open":
+                    return
+                else:
+                    self._strat_finish_error(
+                        auction_id, cap, result.get("error") or "unknown")
+                return
+            # ---- phase 2: incremental fight / hold the lead
+            self.notify("戦略的入札: 小刻みに応戦します")
+            while time.monotonic() - started < STRAT_MAX_SECONDS \
+                    and rounds < STRAT_MAX_ROUNDS:
+                if self._strat_aborted(auction_id):
+                    self.store.set_our_state(
+                        auction_id,
+                        (self.store.get(auction_id) or {})["our_state"],
+                        note="戦略的入札: 設定変更のため停止")
+                    return
+                try:
+                    item = await asyncio.to_thread(
+                        yahoo.fetch_item, auction_id)
+                    self.store.update_observed(auction_id, item)
+                    if item.get("status") not in (None, "open"):
+                        self._next_poll[auction_id] = 0
+                        return
+                except Exception:
+                    pass  # keep fighting on the preview API alone
+                state = await self._strat_bid_state(auction_id)
+                if state is None:
+                    consec_errors += 1
+                    if consec_errors >= STRAT_MAX_CONSEC_ERRORS:
+                        self._strat_finish_error(auction_id, cap,
+                                                 "状態取得に失敗")
+                        return
+                    await asyncio.sleep(STRAT_ROUND_INTERVAL)
+                    continue
+                consec_errors = 0
+                if state["highest"]:
+                    await asyncio.sleep(STRAT_ROUND_INTERVAL)
+                    continue
+                amount = state["nextBid"]
+                if amount is None or amount <= our_last:
+                    await asyncio.sleep(STRAT_ROUND_INTERVAL)
+                    continue
+                if amount > cap:
+                    self.store.set_our_state(
+                        auction_id, "outbid",
+                        note=f"戦略的入札: 次の最低額 {amount:,}円 が上限超過")
+                    self.notify("戦略的入札: 上限に到達、応戦を終了",
+                                severity="warning")
+                    return
+                result = await self._place_bid_any(auction_id, amount)
+                rounds += 1
+                if not result.get("ok"):
+                    err = result.get("error") or "unknown"
+                    if err == "auction_not_open":
+                        self._next_poll[auction_id] = 0
+                        return
+                    if err != "below_minimum_increment":
+                        consec_errors += 1
+                        if consec_errors >= STRAT_MAX_CONSEC_ERRORS:
+                            self._strat_finish_error(auction_id, cap, err)
+                            return
+                    await asyncio.sleep(STRAT_ROUND_INTERVAL)
+                    continue
+                consec_errors = 0
+                our_last = amount
+                highest = bool(result.get("highest"))
+                self.store.set_our_state(
+                    auction_id, "bid_placed" if highest else "outbid",
+                    our_max=amount,
+                    note=f"戦略的入札: {rounds} 回目 {amount:,}円")
+                if amount >= cap:
+                    return
+                await asyncio.sleep(STRAT_ROUND_INTERVAL)
+            self.store.set_our_state(
+                auction_id,
+                (self.store.get(auction_id) or {}).get("our_state")
+                or "bid_placed",
+                note="戦略的入札: 安全上限（時間/回数）に達したため監視終了")
+            self.notify("戦略的入札: 安全上限に達したため終了",
+                        severity="warning")
+        finally:
+            self.store.set_strategic_active(auction_id, False)
+            self._strat_running.discard(auction_id)
+            self._busy.discard(auction_id)
+            self._next_poll[auction_id] = 0
             self.refresh_table()
             self._refresh_detail_if_open(auction_id)
 
@@ -1016,7 +1293,7 @@ class WatchApp(App):
             screen.refresh_from_store()
 
     async def _poll_item(self, auction_id):
-        if auction_id in self._busy:
+        if auction_id in self._busy or auction_id in self._strat_running:
             return
         self._busy.add(auction_id)
         try:
@@ -1098,6 +1375,14 @@ class WatchApp(App):
         for row in self.store.all_items():
             aid = row["auction_id"]
             end = parse_dt(row["end_time"])
+            # resume a strategic run interrupted by an app restart
+            if (row["rule_enabled"] and row["cap_amount"]
+                    and row.get("strategic") and row.get("strategic_active")
+                    and row["item_status"] == "open"
+                    and aid not in self._strat_running
+                    and aid not in self._busy):
+                self._start_strategic(aid, row["cap_amount"])
+                continue
             # snipe trigger: idle items, plus failed items whose second
             # bid time is armed as a retry
             snipe_armed = row["our_state"] == "idle" or (

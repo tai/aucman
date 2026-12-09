@@ -188,6 +188,24 @@ class BrowserSession:
             return True
         return None
 
+    async def bid_state(self, auction_id: str):
+        """Snapshot for strategic bidding: {"highest": bool,
+        "nextBid": int|None} from the preview API, or None when the
+        state cannot be determined."""
+        if not self.ready:
+            return None
+        try:
+            status, _token, body = await self._preview(auction_id, 1)
+        except Exception:
+            return None
+        if status != 200 or not isinstance(body, dict):
+            return None
+        user = body.get("user") or {}
+        if "isHighestBidder" not in user:
+            return None
+        return {"highest": bool(user.get("isHighestBidder")),
+                "nextBid": body.get("nextBidPrice")}
+
     async def place_bid_ui(self, auction_id: str, amount: int) -> dict:
         """UI fallback flow on the resident context."""
         if not self.ready:

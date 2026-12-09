@@ -70,6 +70,7 @@ Filtering matches item titles. `foo bar -baz` shows only items whose title conta
   - **Primary bid time** — seconds before the scheduled end (default 360)
   - **Second bid time** — seconds before the scheduled end (default 60)
   - **Enable switch** — auto-bidding only applies while this is on
+  - **Strategic bidding switch** — see "Strategic bidding" below
 - "Bid now" button — opens the manual-bid dialog (prefilled with the rule cap, editable)
 
 ### Manual bidding
@@ -92,6 +93,16 @@ You can also use the app as a watch list only — register items without any rul
 3. After bidding, the tool keeps watching until the end, following automatic extensions. When the auction closes, the list shows whether you won or lost.
 
 Polling runs every 30 minutes before bidding, then at 10% of the remaining time (minimum 10 seconds) once a bid time approaches or a bid is placed.
+
+### Strategic bidding
+
+With the **strategic bidding** switch on (detail screen, or the bulk dialog), the bid time starts a probe instead of firing the cap at once:
+
+1. The tool places a few minimum bids and watches how the opponent answers.
+2. If every answer is instant, the opponent is Yahoo's auto-bid holding a fixed cap — dragging the fight out would change nothing, so the tool fires your full cap immediately.
+3. If the answers lag or vary, someone is reacting live — the tool keeps stepping by the minimum amount, making the opponent spend their attention on every round, until they stop answering, your cap is reached, or the auction closes.
+
+The parameters (probe count, intervals, safety limits of 2 hours / 300 rounds) are fixed — the switch is the only setting. Strategic bidding only applies to items **with automatic extension**; without it, the hard deadline makes stepping risky, so the tool uses the ordinary one-shot bid. If the app is closed mid-fight, the run resumes on the next launch.
 
 ### Status line (bottom of the screen)
 
