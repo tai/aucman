@@ -1,0 +1,35 @@
+# Ad / tracking domains blocked for this tool (suffix match: the domain
+# itself and all subdomains). One per line; lines starting with # are comments.
+# Yahoo / LY service domains and auction image CDNs are intentionally NOT
+# listed: blocking them could break login, bidding, or item photos.
+doubleclick.net
+googleadservices.com
+googlesyndication.com
+google-analytics.com
+googletagmanager.com
+googletagservices.com
+adservice.google.com
+yads.yahoo.co.jp
+ads.yahoo.com
+scorecardresearch.com
+amazon-adsystem.com
+connect.facebook.net
+analytics.twitter.com
+bat.bing.com
+adnxs.com
+criteo.com
+criteo.net
+rubiconproject.com
+pubmatic.com
+openx.net
+adsrvr.org
+demdex.net
+everesttech.net
+mathtag.com
+bluekai.com
+exelator.com
+eyeota.net
+tapad.com
+doubleverify.com
+dv.tech
+ads-twitter.com

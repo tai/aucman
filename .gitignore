@@ -1,0 +1,10 @@
+# runtime state - never commit (contains the logged-in browser profile)
+profile/
+watch.db
+.venv/
+__pycache__/
+shots/
+research/
+relay.log
+*.log
+*.pyc
