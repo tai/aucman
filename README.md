@@ -1,96 +1,115 @@
-# ヤフオク監視・入札ツール
+# aucman — ヤフオク監視・自動入札ツール
 
-## Playwright 版 (本命・実証済み 2026-12-08)
-- `poc_multipage.py` — 4ページ同時並行の読み取り実証 (入札なし)
-  - 商品ページ: `__NEXT_DATA__` から価格・入札件数・終了時刻・自動延長の有無を取得 ✅
-  - 検索ページ: 件数と商品リンク一覧を取得 ✅
-  - 入札履歴ページ: 未ログインの新規プロファイルではログイン画面へリダイレクトされることを検知 ✅
-    (履歴の実データ取得には、持続プロファイルへの初回ログインが1回必要)
-- 実行環境メモ (このVM固有):
-  - venv: `.venv/` (playwright + chromium headless shell 導入済み)
-  - 出口プロキシが IPv6 のみのホスト名で Chromium が直接トンネルできないため、
-    `tcprelay.py` (127.0.0.1:18080 → hatch-egress-proxy:3128 のTCPリレー) 経由で接続する
-  - 出口プロキシは TLS インターセプト型で CA が Chromium 内蔵ルートにないため `ignore_https_errors=True`
-    (通常のPCで動かす場合はプロキシもこの設定も不要)
-  - プロファイル: `profile/` (ログイン状態はここに持続する)
+ヤフオクの商品を一覧で監視し、終了間際の決めたタイミングで「上限金額を一括で」自動入札する、Linux用のTUI（ターミナル画面）アプリです。
 
----
-
-# ヤフオク Probe (Tampermonkey ユーザースクリプト)
-
-読み取り専用の試作 v0.1。入札などの操作は一切しません。
+細かく刻んで入札すると自動延長で価格が吊り上がりやすいため、このツールは終了直前まで入札せず、指定した秒前に上限額を一度だけ入れる方式です。
 
 ## できること
-- 商品ページ右下にパネルを表示し、現在価格・入札件数・入札者数・ウォッチ数・終了時刻・残り時間カウントダウン・自動延長の有無・出品者名を表示
-- 「価格を更新」: ページを再取得して最新価格に更新
-- 「入札履歴を取得」: 入札履歴ページ (bid_hist) の「入札者の順位」と「すべての入札履歴 (typ=log)」を取得して表示
-- 「JSONコピー」: 取得データを JSON でコピー
-- コンソール API: `window.__yaucProbe` (`getItem()` / `refetchItem()` / `fetchHistory()` / `core`)
 
-## 仕組み
-- 価格などはページ埋め込みの `__NEXT_DATA__` JSON から取得 (PC/モバイル両対応を確認済み)
-- 入札履歴は `https://auctions.yahoo.co.jp/jp/show/bid_hist?aID=<ID>` と `&typ=log` を同一オリジン fetch し、行テキストを正規表現で解析
-- 履歴ページは未ログインだとログイン画面へリダイレクトされるため、その場合はパネルに「ログインが必要です」と表示
+- 商品をURLで登録し、現在価格・終了予定・残り時間・入札数を一覧表示（終了時刻順に自動で並び替え、自動延長にも追随）
+- 商品名での絞り込み（複数単語のAND検索と `-単語` での除外）
+- 複数選択しての一括削除・入札条件の一括設定
+- 商品ごとの詳細画面：説明文の全文表示、入札条件の設定、その場で即入札
+- 入札条件は「上限金額」と「終了何秒前か」を2つまで設定可能（第1入札時刻・第2入札時刻）
+- 入札は約3秒で完了（常駐ブラウザ経由の高速入札。失敗時は画面操作の低速入札に自動で切替）
+- Yahooログインが切れたらステータス行と通知で即座に警告
+- 広告・トラッキング系ドメインへの接続は常時遮断
 
-## インストール (Firefox Android / PC 共通)
-1. Tampermonkey を入れる
-2. Tampermonkey の管理画面で「新規スクリプトを追加」→ `yahoo-auction-probe.user.js` の中身を貼り付けて保存
-   (PCではファイルを開いて Tampermonkey に取り込む方法でも可)
-3. ヤフオクの商品ページを開くと右下にパネルが出る
+## セットアップ
 
-## テスト
-`node test/test-parse.js` — 実ページから採取した HTML と入札履歴の実例テキストでパーサを検証 (全29件パス)
+通常は導入済みの環境（このVM）でそのまま使えます。新しい環境で動かす場合：
 
-## 既知の制限 (v0.1)
-- 入札履歴の全ログは50件ごとのページ分割。v0.1 は1ページ目 (最新50件) のみ。ページ送りパラメータは未確認
-- 履歴の日時には年が表示されないため、月日のみ保持 (年またぎの終了時刻とは別管理)
-- 税込価格は商品データの price をそのまま表示 (表示価格との突き合わせは未実装)
+```bash
+python3 -m venv .venv
+.venv/bin/pip install playwright textual
+.venv/bin/playwright install chromium
+```
 
-## ファイル
-- `yahoo-auction-probe.user.js` — 本体
-- `test/test-parse.js` — パーサのテスト
-- `research/` — 調査用に採取したページ HTML
+初回だけ、Yahooへのログインが必要です（ログイン状態は `profile/` に保存され、次回以降は自動で使われます）。
 
-## 2026-12-08: login + first real bid (bid1.py)
-- Playwright profile login completed (identifier -> SMS code -> additional
-  email-code auth, triggered by the VM's unusual egress IP). Login persists
-  in profile/ across restarts; login-state check: masked account id visible
-  in header (ログアウト is in a hidden dropdown, マイオク is always shown).
-- bid1.py placed a real 1-yen bid on j1255454436: bids 0 -> 1, highest
-  bidder at 1 yen. Flow: 入札する button -> panel (wait ~5s) -> #inputPrice
-  (type=tel) -> 確認する -> confirmation modal -> button containing
-  「同意して」+「入札する」 -> "あなたが最高額入札者です".
-- Ad/tracking blocklist (blocklist.txt + blocklist.py) enforced in
-  Playwright (route abort) and in tcprelay.py (CONNECT 403). Verified:
-  googletagmanager aborted in-browser; google-analytics / doubleclick /
-  tps.dv.tech refused at the relay.
+```bash
+.venv/bin/python bid1.py
+```
 
-## TUI app (2026-12-09)
-Linux TUI (Python + Textual) that watches auctions and snipes at the cap.
+画面の指示に従い、ID（電話番号など）→ SMSコード →（求められれば）メールコードを入力します。パスワードやコードをチャットなどに書く必要はありません。
 
-Run:  .venv/bin/python app.py
-Keys: a=add by URL, Enter=detail, d=remove, r=refresh, q=quit.
-Detail screen: full description, rule form (cap amount / seconds before
-end / enable switch), save, and an immediate-bid button.
+## 起動
 
-Files:
-- app.py     Textual UI + engine (1s tick, per-item scheduling)
-- yahoo.py   item fetch/parse via plain HTTP through the relay (fast)
-- store.py   SQLite watch.db: items, rules, our bid state
-- bidder.py  place_bid() using the logged-in persistent profile
-- relay.py   ensure_relay(): starts tcprelay.py if 127.0.0.1:18080 is down
-- blocklist.txt / blocklist.py  ad/tracking domains blocked in-browser
-  (route abort) and at the relay (CONNECT 403)
+```bash
+cd ~/workspace/yahoo-auction-tool
+.venv/bin/python app.py
+```
 
-Engine semantics (user spec 2026-12-09):
-- Poll every 30 min until we bid. At end-minus-snipe_seconds, place ONE
-  bid at the full cap (no incremental bidding). If the current price is
-  already above the cap at that moment, skip and record it.
-- After bidding, poll at 10% of remaining time (min 10s) to track
-  auto-extensions; at close, record won/lost in the list.
-- The app must be running for snipes to fire. State survives restarts
-  (SQLite); the Surface Go item is seeded with our manual bids
-  (state=bid_placed, our_max=11, bids_at_bid=2).
+**監視と自動入札は、このアプリが起動している間だけ動きます。** 終了時刻をまたぐときはアプリを開いたままにしてください。状態はSQLite（`watch.db`）に保存されるので、再起動しても登録商品や入札実績は消えません。
 
-Tests: test/test_app.py (headless Textual pilot) — list row, detail
-description, rule save, state label, poll-interval math.
+## 使い方
+
+### 一覧画面
+
+| キー | 操作 |
+|---|---|
+| `a` | 商品を追加（URLまたはオークションIDを入力） |
+| `Enter` | カーソル行の詳細画面を開く |
+| `/` | 絞り込み入力に移動 |
+| `Space` | 選択/解除（複数選択用） |
+| `A` | 表示中の商品を全選択 |
+| `x` | 選択をすべて解除 |
+| `b` | 選択中の商品（なければカーソル行）に入札条件を一括設定 |
+| `d` | 選択中の商品（なければカーソル行）を削除（確認画面あり） |
+| `r` | 全商品を今すぐ再取得 |
+| `q` | 終了 |
+
+絞り込みは商品名が対象です。`foo bar -baz` と入れると「fooとbarの両方を含み、bazを含まない」商品だけが表示されます。`Esc`で絞り込みを解除します。
+
+### 詳細画面
+
+- 商品説明の全文、現在価格、入札数、終了予定、出品者、自動延長の有無を表示
+- 入札条件のフォーム：
+  - **上限金額（円）**：この金額を超えて入札することは絶対にありません
+  - **第1入札時刻**：終了予定の何秒前か（初期値 360秒）
+  - **第2入札時刻**：同上（初期値 60秒）
+  - **有効スイッチ**：オンのときだけ自動入札が働きます
+- 「今すぐ上限額で入札」ボタン：条件を待たず即入札します（確認画面あり）
+
+### 自動入札の動き
+
+1. **第1入札時刻**（例：終了360秒前）に最新価格を確認します
+   - 既に誰か入札していたら → その場で上限額で入札
+   - まだ誰も入札していなかったら → 入札せず待機（商品を目立たせないため）
+   - 現在価格が上限を超えていたら → 見送り（記録に残ります）
+2. **第2入札時刻**（例：終了60秒前）は必ず実行します
+   - 待機していた場合はここで入札。第1で入札が失敗していた場合もここで再試行します
+   - 既に上限額で最高額入札者になっている場合は何もしません（同じ金額はYahoo側で受け付けられないため）
+3. 入札後は終了まで短い間隔で見守り、自動延長にも追随します。終了すると「落札」または「負け」が一覧の状態に表示されます
+
+監視の間隔は、入札前は30分ごと、入札時刻が近づいた後や入札後は残り時間の10%（最低10秒）です。
+
+### 画面下のステータス行
+
+- `中継: 稼働中` — 通信用の中継プログラムの状態
+- `ブラウザ常駐: 稼働中（高速入札）` — 高速入札用のブラウザが待機中
+- `ログイン: OK` — Yahooにログインできている状態。`ログイン: 切れています` と出たら入札できません。再ログイン（`bid1.py`）が必要です。ログイン確認は起動時と10分ごと（入札が近いときは60秒ごと）に自動で行われます
+
+## 注意事項
+
+- **入札は取り消せません。** 上限金額は「絶対に払える金額」を入れてください。落札した場合は別途送料がかかります
+- 落札後の支払い・取引連絡はこのツールでは行いません。ヤフオクの通常の手続きをしてください
+- ログインが切れた状態では自動入札できません（再ログインにはSMS/メールコードの入力が必要です）。大事な商品の終了前には、ステータス行が `ログイン: OK` になっているか確認してください
+- 出品者が「早期終了」をすると、待機中の入札が間に合わないことがあります
+- 結果の表示はこのアプリの中だけです。スマホへの通知などは行いません
+
+## うまく動かないとき
+
+- 商品情報が更新されない → `r` キーで再取得。それでもダメなら一度終了して再起動してください（中継は起動時に自動で立て直します）
+- `ログイン: 切れています` と表示される → アプリを終了し、`.venv/bin/python bid1.py` で再ログインしてください
+- 入札に失敗した表示が出る → 状態欄とメモに理由（金額不足・上限超過・通信エラーなど）が残ります。第1入札の失敗は第2入札時刻に自動で再試行されます
+
+## ファイル構成（利用者向けの要点だけ）
+
+- `app.py` — アプリ本体（このREADMEの使い方に対応）
+- `watch.db` — 登録商品・入札条件・入札実績の保存先（自動生成）
+- `profile/` — Yahooのログイン状態の保存先。**消すと再ログインが必要になります**
+- `blocklist.txt` — 接続を遮断する広告・トラッキング系ドメインの一覧（1行に1ドメイン。追加すれば即反映）
+- `yahoo-auction-probe.user.js` — Tampermonkey用の読み取り専用プローブ（初期の試作。価格と入札履歴の表示のみで、入札はしません）
+
+開発者向けの情報は [AGENTS.md](AGENTS.md) を参照してください。
